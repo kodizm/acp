@@ -64,6 +64,7 @@ import {
   writePaneSettings,
 } from './hooks.ts'
 import { InputRejectedError, type InputRejectionReason, MODEL_NAME, sanitizeCommand, sanitizePrompt } from './input.ts'
+import { waitForMcpConnected } from './mcp-ready.ts'
 import {
   type DeliveryOutcome,
   LIVE_SOCKET,
@@ -199,6 +200,8 @@ export interface DaemonTimings {
   idleTimeoutMs: number
   /** How long a pane that is about to end waits for its turn event to reach the ingest before it ends anyway. */
   deliveryDrainMs: number
+  /** How long the first prompt of a pane with an MCP config waits for the CLI to report its server connected. */
+  mcpReadyMs: number
 }
 
 const DEFAULT_TIMINGS: DaemonTimings = {
@@ -215,6 +218,7 @@ const DEFAULT_TIMINGS: DaemonTimings = {
   secondMs: 1_000,
   idleTimeoutMs: 0,
   deliveryDrainMs: 120_000,
+  mcpReadyMs: 15_000,
 }
 
 export interface LiveDaemonOptions {
@@ -509,6 +513,8 @@ class LivePane {
   public pid: number | undefined
   public turn: { promptId: string } | undefined
   public pendingPromptId: string | undefined
+  /** The one bounded wait for the MCP server, shared by every prompt; settled once the first prompt is through it. */
+  public mcpConnected: Promise<void> | undefined
   public dialog: Dialog | undefined
   public compacting = false
   public lastCloseCause: CloseCause | undefined
@@ -542,6 +548,7 @@ class LivePane {
 
   /**
    * @param mcpConfig The hand-off MCP config of the pane, owned from here on: `close()` removes it.
+   * @param mcpDebugFile The CLI's MCP debug log, beside the settings file; `close()` removes it.
    */
   public constructor(
     public readonly pane: Pane,
@@ -553,6 +560,7 @@ class LivePane {
     public readonly extras: StartExtras,
     public readonly mcpConfig: string | undefined,
     private readonly paneDir: string,
+    public readonly mcpDebugFile: string | undefined,
   ) {
     this.token = token
     this.secrets = [token, ...authValues.filter((value) => value.length >= MIN_SECRET_LENGTH)]
@@ -849,19 +857,21 @@ class LivePane {
     this.interrupt = undefined
   }
 
-  // The config holds the MCP bearer token. A failed removal is logged and the rest of the teardown still runs.
+  // The config holds the MCP bearer token, the debug log the pane's MCP traffic. A failed removal is logged and the
+  // rest of the teardown still runs.
   private removeMcpConfig(): void {
-    if (this.mcpConfig === undefined) {
-      return
-    }
-
-    try {
-      rmSync(this.mcpConfig, { force: true })
-    } catch (error) {
-      if (!isErrno(error)) {
-        throw error
+    for (const path of [this.mcpConfig, this.mcpDebugFile]) {
+      if (path === undefined) {
+        continue
       }
-      this.daemon.logger.error('tmuxd could not remove the mcp-config', { pane: this.id, code: error.code })
+      try {
+        rmSync(path, { force: true })
+      } catch (error) {
+        if (!isErrno(error)) {
+          throw error
+        }
+        this.daemon.logger.error('tmuxd could not remove the mcp-config', { pane: this.id, code: error.code })
+      }
     }
   }
 
@@ -1629,6 +1639,7 @@ export class LiveDaemon {
 
     // 3. The settings file carries the hooks and the rules, never the token.
     const settingsPath = join(settingsBase, `${id}.settings.json`)
+    const mcpDebugFile = mcpConfig === undefined ? undefined : join(settingsBase, `${id}.mcp-debug.log`)
     await mkdir(settingsBase, { recursive: true, mode: 0o700 })
     await writePaneSettings(settingsPath, {
       basePath: this.options.baseSettingsPath ?? DEFAULT_BASE_SETTINGS_PATH,
@@ -1654,6 +1665,7 @@ export class LiveDaemon {
       extras,
       mcpConfig,
       settingsBase,
+      mcpDebugFile,
     )
     this.starting.delete(id)
     this.panes.set(id, live)
@@ -1669,6 +1681,7 @@ export class LiveDaemon {
         model,
         resumeSessionId: resume,
         mcpConfig,
+        mcpDebugFile,
         systemPromptFile,
         promptMode: extras.promptMode,
         agent: extras.agent,
@@ -1741,12 +1754,24 @@ export class LiveDaemon {
       throw error
     }
 
-    // 3. turn_started carries Laravel's prompt id; UserPromptSubmit confirms the submit.
+    // 3. The CLI sends its first request while its MCP server still connects, without that server's tools, and a
+    // proxy that keys a turn on the tool set (the agy bridge) replays the conversation once they appear. Prompts wait
+    // on one bounded check of the CLI's MCP debug log; past the bound the prompt goes as it did before.
+    if (live.mcpDebugFile !== undefined) {
+      live.mcpConnected ??= this.awaitMcp(live, live.mcpDebugFile)
+      await live.mcpConnected
+      const late = this.panes.get(id) === live ? this.deliveryRefusal(live) : notRunning(id)
+      if (late !== null) {
+        return late
+      }
+    }
+
+    // 4. turn_started carries Laravel's prompt id; UserPromptSubmit confirms the submit.
     const promptId = randomUUID()
     live.pendingPromptId = promptId
     live.submitted.arm()
 
-    // 4. A dialog can open between two Enters of the ladder; the next Enter would answer it.
+    // 5. A dialog can open between two Enters of the ladder; the next Enter would answer it.
     let outcome: DeliveryOutcome
     try {
       outcome = await deliverPrompt(
@@ -1770,6 +1795,12 @@ export class LiveDaemon {
       promptId,
       bytes: Buffer.byteLength(sanitized),
     })
+  }
+
+  private async awaitMcp(live: LivePane, debugFile: string): Promise<void> {
+    if (!(await waitForMcpConnected(debugFile, this.timings.mcpReadyMs))) {
+      this.logger.warn('tmuxd sent the first prompt before the mcp server connected', { pane: live.id })
+    }
   }
 
   private async command(args: Readonly<Record<string, string>>): Promise<CtlResult> {

@@ -293,6 +293,23 @@ describe('createPane', () => {
     ])
   })
 
+  test('writes the mcp debug log to the given file right behind the strict flag', async () => {
+    const fx = await fixture()
+    await launchReady(fx, {
+      mcpConfig: '/hand-off/mcp.json',
+      mcpDebugFile: '/hand-off/mcp-debug.log',
+    })
+
+    expect((await argsOf(fx)).slice(4)).toEqual([
+      '--mcp-config',
+      '/hand-off/mcp.json',
+      '--strict-mcp-config',
+      '--debug=mcp',
+      '--debug-file',
+      '/hand-off/mcp-debug.log',
+    ])
+  })
+
   test('adds the permission mode only when one is given', async () => {
     const withMode = await fixture()
     await launchReady(withMode, { permissionMode: 'default' })

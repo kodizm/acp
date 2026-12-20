@@ -90,6 +90,8 @@ export interface CreatePaneOptions {
   model?: string
   /** Absolute path of an MCP config file; the pane then loads that file's servers and no others. */
   mcpConfig?: string
+  /** Absolute path the CLI writes its MCP debug log to; the daemon reads it to know when the servers connected. */
+  mcpDebugFile?: string
   /**
    * Absolute path of the role's prompt file; only the path ever reaches argv. The CLI appends it to its default
    * prompt, or replaces the default with it under the `system` prompt mode; the `agent` mode never passes it.
@@ -360,6 +362,10 @@ function launchArgv(options: CreatePaneOptions): string[] {
   if (options.mcpConfig !== undefined) {
     // `--mcp-config` takes any number of values, so the strict flag has to follow the path directly.
     argv.push('--mcp-config', options.mcpConfig, '--strict-mcp-config')
+  }
+  if (options.mcpDebugFile !== undefined) {
+    // The connect lines carry no header value: the CLI writes the bearer as [REDACTED].
+    argv.push('--debug=mcp', '--debug-file', options.mcpDebugFile)
   }
   argv.push(...promptArgv(options))
   // Both flags are variadic in the CLI, so each list is one comma-joined element and the next flag ends it.
