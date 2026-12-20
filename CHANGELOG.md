@@ -2,6 +2,18 @@
 
 All notable changes to `@kodizm/acp` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.13] - 2026-12-21
+
+### Fixed
+
+- **The first prompt waits for the MCP server's tools, not its connect.**
+  The CLI logs `Successfully connected` after `initialize` and before
+  `tools/list` answers, so a prompt sent on that line could still go out
+  without the server's tools (two of six production reviews after 0.9.12).
+  `ctl prompt` now waits for the `Channel notifications` line, which the
+  CLI writes once the tools are in the session (checked on Claude Code
+  2.1.326 and 2.1.352 with `tools/list` held back 3 s).
+
 ## [0.9.12] - 2026-12-21
 
 ### Fixed

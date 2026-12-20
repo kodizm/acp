@@ -64,7 +64,7 @@ import {
   writePaneSettings,
 } from './hooks.ts'
 import { InputRejectedError, type InputRejectionReason, MODEL_NAME, sanitizeCommand, sanitizePrompt } from './input.ts'
-import { waitForMcpConnected } from './mcp-ready.ts'
+import { waitForMcpTools } from './mcp-ready.ts'
 import {
   type DeliveryOutcome,
   LIVE_SOCKET,
@@ -514,7 +514,7 @@ class LivePane {
   public turn: { promptId: string } | undefined
   public pendingPromptId: string | undefined
   /** The one bounded wait for the MCP server, shared by every prompt; settled once the first prompt is through it. */
-  public mcpConnected: Promise<void> | undefined
+  public mcpReady: Promise<void> | undefined
   public mcpWaiting = false
   /** Set by a cancel during the MCP wait; the waiting prompt is refused and clears it. */
   public mcpWaitCancelled = false
@@ -1648,7 +1648,8 @@ export class LiveDaemon {
     const settingsPath = join(settingsBase, `${id}.settings.json`)
     const mcpDebugFile = mcpConfig === undefined ? undefined : join(settingsBase, `${id}.mcp-debug.log`)
     await mkdir(settingsBase, { recursive: true, mode: 0o700 })
-    // A launch that failed after its CLI connected leaves its log; its connect line would end this pane's wait early.
+    // A launch that failed after its CLI listed the tools leaves its log; its channel line would end this pane's wait
+    // early.
     if (mcpDebugFile !== undefined) {
       rmSync(mcpDebugFile, { force: true })
     }
@@ -1774,11 +1775,11 @@ export class LiveDaemon {
     // Only one prompt waits (deliveryRefusal answers busy meanwhile). A cancel that came during the wait drops it, as
     // Esc would have, and the next prompt waits afresh.
     if (live.mcpDebugFile !== undefined) {
-      live.mcpConnected ??= this.awaitMcp(live, live.mcpDebugFile)
-      await live.mcpConnected
+      live.mcpReady ??= this.awaitMcp(live, live.mcpDebugFile)
+      await live.mcpReady
       if (live.mcpWaitCancelled) {
         live.mcpWaitCancelled = false
-        live.mcpConnected = undefined
+        live.mcpReady = undefined
 
         return refuse('busy')
       }
@@ -1825,8 +1826,8 @@ export class LiveDaemon {
     live.mcpWaiting = true
     try {
       const stopped = () => live.isClosed || live.mcpWaitCancelled
-      if (!(await waitForMcpConnected(debugFile, this.timings.mcpReadyMs, stopped)) && !stopped()) {
-        this.logger.warn('tmuxd sent the first prompt before the mcp server connected', { pane: live.id })
+      if (!(await waitForMcpTools(debugFile, this.timings.mcpReadyMs, stopped)) && !stopped()) {
+        this.logger.warn('tmuxd sent the first prompt before the mcp server listed its tools', { pane: live.id })
       }
     } catch (error) {
       if (!isErrno(error)) {

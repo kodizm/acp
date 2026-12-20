@@ -35,16 +35,17 @@ const flag = (name) => { const i = args.indexOf(name); return i === -1 ? undefin
 const settings = JSON.parse(readFileSync(flag('--settings'), 'utf8'))
 writeFileSync(join(dir, 'args.json'), JSON.stringify(args))
 writeFileSync(join(dir, 'env.json'), JSON.stringify(process.env))
-// Like the CLI, the MCP debug log gets the connect line once the server answered: a url naming slow-mcp connects
-// late, one naming never-mcp never does.
+// Like the CLI, the MCP debug log gets the connect line once the server answered and the channel line once its tools
+// are listed: a url naming slow-mcp lists late, one naming never-mcp connects but never lists.
 const debugFile = flag('--debug-file')
 if (debugFile !== undefined) {
   const url = JSON.stringify(JSON.parse(readFileSync(flag('--mcp-config'), 'utf8')))
-  const connect = () => {
-    writeFileSync(join(dir, 'connected-at'), String(Date.now()))
-    appendFileSync(debugFile, '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\\n')
+  appendFileSync(debugFile, '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\\n')
+  const list = () => {
+    writeFileSync(join(dir, 'listed-at'), String(Date.now()))
+    appendFileSync(debugFile, '[DEBUG] MCP server "kodizm": Channel notifications skipped: server did not declare claude/channel capability\\n')
   }
-  if (!url.includes('never-mcp')) setTimeout(connect, url.includes('slow-mcp') ? 800 : 0)
+  if (!url.includes('never-mcp')) setTimeout(list, url.includes('slow-mcp') ? 800 : 0)
 }
 const resume = flag('--resume')
 const sid = resume ?? crypto.randomUUID()
@@ -1281,7 +1282,7 @@ describe('start contract v2', () => {
     expect(await remaining([files.mcp])).toEqual([])
   }, 20_000)
 
-  test('the first prompt waits for the mcp server to connect, and the debug log goes with the pane', async () => {
+  test('the first prompt waits for the mcp server to list its tools, and the debug log goes with the pane', async () => {
     const fx = await fixture()
     const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/slow-mcp' })
     expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
@@ -1293,8 +1294,8 @@ describe('start contract v2', () => {
 
     expect((await prompt(fx, 'hello')).ok).toBe(true)
     expect(await turnClosed(fx)).toBe(true)
-    const connectedAt = Number(await readFile(join(fx.dir, 'connected-at'), 'utf8'))
-    expect(Number(await readFile(join(fx.dir, 'submitted-at'), 'utf8'))).toBeGreaterThanOrEqual(connectedAt)
+    const listedAt = Number(await readFile(join(fx.dir, 'listed-at'), 'utf8'))
+    expect(Number(await readFile(join(fx.dir, 'submitted-at'), 'utf8'))).toBeGreaterThanOrEqual(listedAt)
 
     expect((await fx.daemon.ctl('stop', { pane: fx.pane })).ok).toBe(true)
     expect(await remaining([files.mcp, debugFile])).toEqual([])
@@ -1351,7 +1352,7 @@ describe('start contract v2', () => {
     const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
     await writeFile(
       join(fx.settingsBase, `${fx.pane}.mcp-debug.log`),
-      '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\n',
+      '[DEBUG] MCP server "kodizm": Channel notifications skipped: server did not declare claude/channel capability\n',
     )
     expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
 
