@@ -4,18 +4,24 @@ import { readFile } from 'node:fs/promises'
 const CONNECTED = /MCP server "[^"]+": Successfully connected/
 
 /**
- * Wait until the CLI's MCP debug log at `path` reports a connected server, or `timeoutMs` passes.
+ * Wait until the CLI's MCP debug log at `path` reports a connected server, `timeoutMs` passes, or `aborted` holds.
  *
  * An interactive CLI sends its first request while its MCP servers still connect, so that request carries none of
  * their tools; `alwaysLoad` and the MCP wait variables hold back only a `-p` run. A failed attempt is retried by the
  * CLI and logged without a final line, so only a connect ends the wait early. A pane runs under
  * `--strict-mcp-config` with one server, so any server's connect counts.
  *
- * @returns false when the bound passed first; a log that never appeared reads as not connected.
+ * @returns true on a connect; false at the bound or on an abort. A log that never appeared reads as not connected.
+ * @throws {NodeJS.ErrnoException} for a read error other than a missing log.
  */
-export async function waitForMcpConnected(path: string, timeoutMs: number, pollMs = 100): Promise<boolean> {
+export async function waitForMcpConnected(
+  path: string,
+  timeoutMs: number,
+  aborted: () => boolean,
+  pollMs = 100,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
-  for (;;) {
+  while (!aborted()) {
     const log = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') {
         return ''
@@ -31,4 +37,6 @@ export async function waitForMcpConnected(path: string, timeoutMs: number, pollM
     }
     await Bun.sleep(Math.min(pollMs, left))
   }
+
+  return false
 }

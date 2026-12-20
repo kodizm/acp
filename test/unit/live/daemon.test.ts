@@ -1309,6 +1309,49 @@ describe('start contract v2', () => {
     expect(await turnClosed(fx)).toBe(true)
   }, 20_000)
 
+  test('a cancel during the mcp wait drops the waiting prompt', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 5_000 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    const waiting = prompt(fx, 'hello')
+    await Bun.sleep(300)
+    expect((await fx.daemon.ctl('cancel', { pane: fx.pane })).ok).toBe(true)
+
+    expect((await waiting).code).toBe('busy')
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(await Bun.file(join(fx.dir, 'submitted-at')).exists()).toBe(false)
+  }, 20_000)
+
+  test('a stop during the mcp wait answers the waiting prompt at once', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 5_000 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    const waiting = prompt(fx, 'hello')
+    await Bun.sleep(300)
+    expect((await fx.daemon.ctl('stop', { pane: fx.pane })).ok).toBe(true)
+
+    expect((await waiting).code).toBe('pane_not_running')
+    expect(Date.now() - started).toBeLessThan(2_000)
+  }, 20_000)
+
+  test('a debug log left by an earlier launch does not end the wait', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 1_500 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    await writeFile(
+      join(fx.settingsBase, `${fx.pane}.mcp-debug.log`),
+      '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\n',
+    )
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    expect((await prompt(fx, 'hello')).ok).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_400)
+  }, 20_000)
+
   test('the mcp-config is removed when the pane dies on its own', async () => {
     const fx = await fixture()
     const files = await handoff(fx)

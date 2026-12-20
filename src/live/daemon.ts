@@ -515,6 +515,9 @@ class LivePane {
   public pendingPromptId: string | undefined
   /** The one bounded wait for the MCP server, shared by every prompt; settled once the first prompt is through it. */
   public mcpConnected: Promise<void> | undefined
+  public mcpWaiting = false
+  /** Set by a cancel during the MCP wait; the waiting prompt is refused and clears it. */
+  public mcpWaitCancelled = false
   public dialog: Dialog | undefined
   public compacting = false
   public lastCloseCause: CloseCause | undefined
@@ -578,6 +581,10 @@ class LivePane {
       },
       logger: daemon.logger,
     })
+  }
+
+  public get isClosed(): boolean {
+    return this.closed
   }
 
   public get id(): string {
@@ -1641,6 +1648,10 @@ export class LiveDaemon {
     const settingsPath = join(settingsBase, `${id}.settings.json`)
     const mcpDebugFile = mcpConfig === undefined ? undefined : join(settingsBase, `${id}.mcp-debug.log`)
     await mkdir(settingsBase, { recursive: true, mode: 0o700 })
+    // A launch that failed after its CLI connected leaves its log; its connect line would end this pane's wait early.
+    if (mcpDebugFile !== undefined) {
+      rmSync(mcpDebugFile, { force: true })
+    }
     await writePaneSettings(settingsPath, {
       basePath: this.options.baseSettingsPath ?? DEFAULT_BASE_SETTINGS_PATH,
       helperArgv: this.options.helperArgv,
@@ -1698,6 +1709,9 @@ export class LiveDaemon {
     } catch (error) {
       this.panes.delete(id)
       live.queue.stop()
+      if (mcpDebugFile !== undefined) {
+        rmSync(mcpDebugFile, { force: true })
+      }
 
       return refuse(launchFailure(error))
     }
@@ -1757,9 +1771,15 @@ export class LiveDaemon {
     // 3. The CLI sends its first request while its MCP server still connects, without that server's tools, and a
     // proxy that keys a turn on the tool set (the agy bridge) replays the conversation once they appear. Prompts wait
     // on one bounded check of the CLI's MCP debug log; past the bound the prompt goes as it did before.
+    // A cancel that came during the wait drops the prompt, as Esc would have.
     if (live.mcpDebugFile !== undefined) {
       live.mcpConnected ??= this.awaitMcp(live, live.mcpDebugFile)
       await live.mcpConnected
+      if (live.mcpWaitCancelled) {
+        live.mcpWaitCancelled = false
+
+        return refuse('busy')
+      }
       const late = this.panes.get(id) === live ? this.deliveryRefusal(live) : notRunning(id)
       if (late !== null) {
         return late
@@ -1797,9 +1817,22 @@ export class LiveDaemon {
     })
   }
 
+  // A log the daemon cannot read ends the wait like the bound does: the prompt still goes, and a rejected promise
+  // would refuse every later prompt of the pane.
   private async awaitMcp(live: LivePane, debugFile: string): Promise<void> {
-    if (!(await waitForMcpConnected(debugFile, this.timings.mcpReadyMs))) {
-      this.logger.warn('tmuxd sent the first prompt before the mcp server connected', { pane: live.id })
+    live.mcpWaiting = true
+    try {
+      const stopped = () => live.isClosed || live.mcpWaitCancelled
+      if (!(await waitForMcpConnected(debugFile, this.timings.mcpReadyMs, stopped)) && !stopped()) {
+        this.logger.warn('tmuxd sent the first prompt before the mcp server connected', { pane: live.id })
+      }
+    } catch (error) {
+      if (!isErrno(error)) {
+        throw error
+      }
+      this.logger.warn('tmuxd could not read the mcp debug log', { pane: live.id, code: error.code })
+    } finally {
+      live.mcpWaiting = false
     }
   }
 
@@ -1850,8 +1883,13 @@ export class LiveDaemon {
     if (live === undefined) {
       return notRunning(id)
     }
-    // Esc on an idle pane would stay pending and swallow the next C-u.
+    // Esc on an idle pane would stay pending and swallow the next C-u; a prompt still waiting for the MCP server is
+    // dropped instead.
     if (live.turn === undefined) {
+      if (live.mcpWaiting) {
+        live.mcpWaitCancelled = true
+      }
+
       return accept({ wasBusy: false })
     }
 
