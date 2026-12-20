@@ -2,6 +2,22 @@
 
 All notable changes to `@kodizm/acp` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.12] - 2026-12-21
+
+### Fixed
+
+- **A Live pane's first prompt waits for its MCP server.** An interactive
+  CLI sends its first request while the `--mcp-config` server still
+  connects, so that request carries none of the server's tools, and a
+  proxy that keys a held turn on the tool set (the agy bridge) replayed
+  the whole conversation once they appeared. A pane with an MCP config
+  now launches with `--debug=mcp --debug-file <settings-base>/<pane>.mcp-debug.log`,
+  and `ctl prompt` holds the paste until that log reports the server
+  connected, for at most `mcpReadyMs` (15 s). Past the bound the prompt
+  goes as before. The log is removed with the pane; the CLI writes the
+  bearer header as `[REDACTED]`. `alwaysLoad` on the server entry does not
+  help here: Claude Code waits for it only under `-p`.
+
 ## [0.9.11] - 2026-12-19
 
 ### Changed

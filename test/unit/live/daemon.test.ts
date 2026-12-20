@@ -35,6 +35,17 @@ const flag = (name) => { const i = args.indexOf(name); return i === -1 ? undefin
 const settings = JSON.parse(readFileSync(flag('--settings'), 'utf8'))
 writeFileSync(join(dir, 'args.json'), JSON.stringify(args))
 writeFileSync(join(dir, 'env.json'), JSON.stringify(process.env))
+// Like the CLI, the MCP debug log gets the connect line once the server answered: a url naming slow-mcp connects
+// late, one naming never-mcp never does.
+const debugFile = flag('--debug-file')
+if (debugFile !== undefined) {
+  const url = JSON.stringify(JSON.parse(readFileSync(flag('--mcp-config'), 'utf8')))
+  const connect = () => {
+    writeFileSync(join(dir, 'connected-at'), String(Date.now()))
+    appendFileSync(debugFile, '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\\n')
+  }
+  if (!url.includes('never-mcp')) setTimeout(connect, url.includes('slow-mcp') ? 800 : 0)
+}
 const resume = flag('--resume')
 const sid = resume ?? crypto.randomUUID()
 const transcript = join(process.env.HOME, '.claude', 'projects', 'stub', sid + '.jsonl')
@@ -83,6 +94,7 @@ async function submit(prompt) {
     await hook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'pre' }, permission_suggestions: [] })
     return
   }
+  writeFileSync(join(dir, 'submitted-at'), String(Date.now()))
   const mid = 'msg_stub_' + turn
   const toolUseId = 'toolu_STUB' + turn
   await hook('UserPromptSubmit', { prompt, prompt_id: crypto.randomUUID(), permission_mode: 'default' })
@@ -656,6 +668,7 @@ interface Handoff {
 interface HandoffOverrides {
   policy?: string
   mcpMode?: number
+  mcpUrl?: string
   promptMode?: number
   /** Prefix of the file names, so concurrent starts of one fixture do not share files. */
   tag?: string
@@ -674,7 +687,7 @@ async function handoff(fx: Fixture, overrides: HandoffOverrides = {}): Promise<H
     ),
     mcp: await writeSecretFile(
       join(fx.dir, `${tag}mcp.json`),
-      JSON.stringify({ mcpServers: { kodizm: { type: 'http', url: 'http://127.0.0.1:1/mcp' } } }),
+      JSON.stringify({ mcpServers: { kodizm: { type: 'http', url: overrides.mcpUrl ?? 'http://127.0.0.1:1/mcp' } } }),
       overrides.mcpMode ?? 0o600,
     ),
   }
@@ -1266,6 +1279,85 @@ describe('start contract v2', () => {
 
     expect((await fx.daemon.ctl('stop', { pane: fx.pane })).ok).toBe(true)
     expect(await remaining([files.mcp])).toEqual([])
+  }, 20_000)
+
+  test('the first prompt waits for the mcp server to connect, and the debug log goes with the pane', async () => {
+    const fx = await fixture()
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/slow-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const args = await stubArgs(fx)
+    const debugFile = args[args.indexOf('--debug-file') + 1] ?? ''
+    expect(args[args.indexOf('--strict-mcp-config') + 1]).toBe('--debug=mcp')
+    expect(debugFile.startsWith(fx.settingsBase)).toBe(true)
+
+    expect((await prompt(fx, 'hello')).ok).toBe(true)
+    expect(await turnClosed(fx)).toBe(true)
+    const connectedAt = Number(await readFile(join(fx.dir, 'connected-at'), 'utf8'))
+    expect(Number(await readFile(join(fx.dir, 'submitted-at'), 'utf8'))).toBeGreaterThanOrEqual(connectedAt)
+
+    expect((await fx.daemon.ctl('stop', { pane: fx.pane })).ok).toBe(true)
+    expect(await remaining([files.mcp, debugFile])).toEqual([])
+  }, 20_000)
+
+  test('the first prompt goes once the mcp wait runs out', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 300 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    expect((await prompt(fx, 'hello')).ok).toBe(true)
+    expect(await turnClosed(fx)).toBe(true)
+  }, 20_000)
+
+  test('a cancel during the mcp wait drops the waiting prompt', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 5_000 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    const waiting = prompt(fx, 'hello')
+    await Bun.sleep(300)
+    // 1. A second prompt while the first waits is refused, so the cancel cannot let it through.
+    expect((await prompt(fx, 'second')).code).toBe('busy')
+    expect((await fx.daemon.ctl('cancel', { pane: fx.pane })).ok).toBe(true)
+
+    expect((await waiting).code).toBe('busy')
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(await Bun.file(join(fx.dir, 'submitted-at')).exists()).toBe(false)
+
+    // 2. The next prompt waits for the server again instead of reusing the cancelled wait.
+    fx.daemon.setTimings({ mcpReadyMs: 1_000 })
+    const again = Date.now()
+    expect((await prompt(fx, 'hello again')).ok).toBe(true)
+    expect(Date.now() - again).toBeGreaterThanOrEqual(900)
+  }, 20_000)
+
+  test('a stop during the mcp wait answers the waiting prompt at once', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 5_000 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    const waiting = prompt(fx, 'hello')
+    await Bun.sleep(300)
+    expect((await fx.daemon.ctl('stop', { pane: fx.pane })).ok).toBe(true)
+
+    expect((await waiting).code).toBe('pane_not_running')
+    expect(Date.now() - started).toBeLessThan(2_000)
+  }, 20_000)
+
+  test('a debug log left by an earlier launch does not end the wait', async () => {
+    const fx = await fixture({ timings: { mcpReadyMs: 1_500 } })
+    const files = await handoff(fx, { mcpUrl: 'http://127.0.0.1:1/never-mcp' })
+    await writeFile(
+      join(fx.settingsBase, `${fx.pane}.mcp-debug.log`),
+      '[DEBUG] MCP server "kodizm": Successfully connected (transport: http) in 1ms\n',
+    )
+    expect((await fx.daemon.ctl('start', startArgs(fx, files))).ok).toBe(true)
+
+    const started = Date.now()
+    expect((await prompt(fx, 'hello')).ok).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_400)
   }, 20_000)
 
   test('the mcp-config is removed when the pane dies on its own', async () => {
