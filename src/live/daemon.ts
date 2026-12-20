@@ -1771,16 +1771,18 @@ export class LiveDaemon {
     // 3. The CLI sends its first request while its MCP server still connects, without that server's tools, and a
     // proxy that keys a turn on the tool set (the agy bridge) replays the conversation once they appear. Prompts wait
     // on one bounded check of the CLI's MCP debug log; past the bound the prompt goes as it did before.
-    // A cancel that came during the wait drops the prompt, as Esc would have.
+    // Only one prompt waits (deliveryRefusal answers busy meanwhile). A cancel that came during the wait drops it, as
+    // Esc would have, and the next prompt waits afresh.
     if (live.mcpDebugFile !== undefined) {
       live.mcpConnected ??= this.awaitMcp(live, live.mcpDebugFile)
       await live.mcpConnected
       if (live.mcpWaitCancelled) {
         live.mcpWaitCancelled = false
+        live.mcpConnected = undefined
 
         return refuse('busy')
       }
-      const late = this.panes.get(id) === live ? this.deliveryRefusal(live) : notRunning(id)
+      const late = this.panes.get(id) === live && !live.isClosed ? this.deliveryRefusal(live) : notRunning(id)
       if (late !== null) {
         return late
       }
@@ -1995,7 +1997,7 @@ export class LiveDaemon {
     if (live.dialog !== undefined) {
       return refuse('dialog_open')
     }
-    if (live.busy || live.refusesInput || live.pendingPromptId !== undefined) {
+    if (live.busy || live.refusesInput || live.pendingPromptId !== undefined || live.mcpWaiting) {
       return refuse('busy')
     }
 

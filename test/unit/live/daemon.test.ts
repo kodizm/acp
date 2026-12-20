@@ -1317,11 +1317,19 @@ describe('start contract v2', () => {
     const started = Date.now()
     const waiting = prompt(fx, 'hello')
     await Bun.sleep(300)
+    // 1. A second prompt while the first waits is refused, so the cancel cannot let it through.
+    expect((await prompt(fx, 'second')).code).toBe('busy')
     expect((await fx.daemon.ctl('cancel', { pane: fx.pane })).ok).toBe(true)
 
     expect((await waiting).code).toBe('busy')
     expect(Date.now() - started).toBeLessThan(2_000)
     expect(await Bun.file(join(fx.dir, 'submitted-at')).exists()).toBe(false)
+
+    // 2. The next prompt waits for the server again instead of reusing the cancelled wait.
+    fx.daemon.setTimings({ mcpReadyMs: 1_000 })
+    const again = Date.now()
+    expect((await prompt(fx, 'hello again')).ok).toBe(true)
+    expect(Date.now() - again).toBeGreaterThanOrEqual(900)
   }, 20_000)
 
   test('a stop during the mcp wait answers the waiting prompt at once', async () => {
