@@ -2,6 +2,16 @@
 
 All notable changes to `@kodizm/acp` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.14] - 2026-12-24
+
+### Changed
+
+- **Claude Code CLI 2.1.354, ahead of the stable channel.** The SDK pin
+  moves from 0.3.352 to 0.3.354 by hand, because 2.1.354 is the first CLI
+  that knows Opus 5.6 and stable still serves 2.1.352. The daily bump never
+  moves a pin back, so it waits here until stable passes 2.1.354 and then
+  takes over again.
+
 ## [0.9.13] - 2026-12-21
 
 ### Fixed
